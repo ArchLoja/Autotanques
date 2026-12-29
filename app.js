@@ -4,7 +4,7 @@
   const API = String((window.APP_CONFIG || {}).autotanquesApi || "");
   const PREFIJO = "autotanques:";
   const $ = (id) => document.getElementById(id);
-  const PRODUCTOS = { DP: "Diésel Premium", PM: "Premezcla" };
+  const PRODUCTOS = { DP: "Diésel Premium", PM: "Premezcla", GE: "GE", DGE: "DGE" };
   const REGISTROS = ["cldh", "glp"];
   const CONSULTAS = ["resultados", "inspecciones", "buscar"];
 
@@ -29,6 +29,8 @@
   const placaLimpia = (s) => String(s || "").toUpperCase().replace(/[\s-]/g, "");
   const fmt = (v, f) => (v === "" || v == null ? "—" : typeof v === "number" ? (f || nf).format(v) : String(v));
   const suma = (l) => l.reduce((a, b) => a + b, 0);
+  /** Desviación estándar de la muestra, igual que STDEV en el Excel. */
+  const desviacion = (l) => { const m = suma(l) / l.length; return Math.sqrt(suma(l.map((v) => (v - m) ** 2)) / (l.length - 1)); };
   const pad = (n) => String(n).padStart(2, "0");
 
   function hoyYmd() {
@@ -203,7 +205,7 @@
   function filaComp(i, c) {
     return `<div class="comp"><b>${i + 1}</b>
       <label class="field"><input data-vol ${NUM} placeholder="Galones" aria-label="Volumen del compartimiento ${i + 1}" value="${esc(c ? c.volumen : "")}"></label>
-      <label class="field"><input data-sello type="text" readonly tabindex="-1" placeholder="Sello" aria-label="Sello del compartimiento ${i + 1}" value="${esc(c ? c.sello : "")}"></label></div>`;
+      <label class="field"><input data-sello ${NUM} placeholder="Sello" aria-label="Sello del compartimiento ${i + 1}" value="${esc(c ? c.sello : "")}"></label></div>`;
   }
 
   function pintarForm() {
@@ -264,7 +266,7 @@
     return Math.round(Math.exp(-al * dt * (1 + 0.8 * al * dt)) * 1e5) / 1e5;
   }
 
-  const papeleta = (p) => (p === "DDP" ? state.activo.papeleta.DDP : state.activo.papeleta.OTROS);
+  const papeleta = (p) => (p === "DP" || p === "DDP" ? state.activo.papeleta.DDP : state.activo.papeleta.OTROS);
 
   function kv(etiqueta, v, clase) {
     return `<div class="kv"><span class="kv-label">${esc(etiqueta)}</span><span class="kv-value ${clase || ""}">${esc(v)}</span></div>`;
@@ -468,7 +470,7 @@
     if (!l.length) { cont.innerHTML = vacio(); return; }
     const dif = l.map((r) => r.diferencia).filter((v) => typeof v === "number");
     cont.innerHTML = `<p class="muted"><strong>${esc(textoRango())}</strong> · ${l.length} autotanque${l.length === 1 ? "" : "s"}</p>
-      ${dif.length ? `<div class="kv-grid" style="margin:12px 0">${kv("Diferencia promedio", nf.format(suma(dif) / dif.length) + " gal")}${kv("Suma de diferencias", nf.format(suma(dif)) + " gal")}${kv("Máxima", nf.format(Math.max(...dif)) + " gal")}${kv("Mínima", nf.format(Math.min(...dif)) + " gal")}</div>` : ""}
+      ${dif.length ? `<div class="kv-grid" style="margin:12px 0">${kv("Diferencia promedio", nf.format(suma(dif) / dif.length) + " gal")}${kv("Desviación estándar", dif.length > 1 ? nf.format(desviacion(dif)) + " gal" : "—")}${kv("Suma de diferencias", nf.format(suma(dif)) + " gal")}${kv("Máxima", nf.format(Math.max(...dif)) + " gal")}${kv("Mínima", nf.format(Math.min(...dif)) + " gal")}</div>` : ""}
       <div class="table-wrap"><table><thead><tr><th>Día</th><th class="texto">Placa</th><th class="texto">Propietario</th><th class="texto">Conductor</th><th class="texto">Prod.</th><th>Varilla (gal)</th><th>Factor</th><th>Varilla a 60 °F</th><th>Papeleta a 60 °F</th><th>Diferencia</th></tr></thead>
       <tbody>${l.map((r) => `<tr><td>${r.fecha.slice(8)}</td><td class="texto">${esc(r.placa)}</td><td class="texto">${esc(r.propietario)}</td><td class="texto">${esc(r.conductor)}</td><td class="texto">${esc(r.producto)}</td>
         <td>${fmt(r.total)}</td><td>${fmt(r.factor, nf5)}</td><td>${fmt(r.vol60)}</td><td>${fmt(r.papeleta)}</td><td class="${r.diferencia < 0 ? "bad" : ""}">${fmt(r.diferencia)}</td></tr>`).join("")}</tbody></table></div>`;
