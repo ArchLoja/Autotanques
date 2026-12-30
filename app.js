@@ -17,7 +17,9 @@
     editar: null,     // registro guardado que se está corrigiendo
     verGuardados: false,
     rangos: {},
-    ocupado: false
+    ocupado: false,
+    fallo: "",        // por qué falló el último envío: "red" o "servidor"
+    enviandoCola: false
   };
 
   /* ---------------- utilidades ---------------- */
@@ -66,8 +68,19 @@
   async function leer(r) {
     if (!r.ok) throw new Error("El servidor respondió HTTP " + r.status);
     const d = await r.json();
-    if (!d || !d.ok) throw new Error((d && d.error) || "Respuesta no válida.");
+    // «servidor»: la hoja contestó que no. Cualquier otro error deja la duda de si el envío llegó.
+    if (!d || !d.ok) throw Object.assign(new Error((d && d.error) || "Respuesta no válida."), { servidor: !!(d && d.error) });
     return d;
+  }
+
+  /** fetch con tiempo límite: con mala señal no se queda esperando para siempre. */
+  async function pedir(url, opciones) {
+    const corte = new AbortController(), reloj = setTimeout(() => corte.abort(), 60000);
+    try { return await leer(await fetch(url, Object.assign({ signal: corte.signal }, opciones))); }
+    catch (err) {
+      if (err.name === "AbortError" || err instanceof TypeError) throw new Error("No hubo respuesta: revise la conexión.");
+      throw err;
+    } finally { clearTimeout(reloj); }
   }
 
   async function apiGet(mes) {
@@ -75,12 +88,12 @@
     url.searchParams.set("accion", "datos");
     if (mes) url.searchParams.set("mes", mes);
     url.searchParams.set("t", Date.now());
-    return leer(await fetch(url.toString(), { cache: "no-store" }));
+    return pedir(url.toString(), { cache: "no-store" });
   }
 
-  const apiPost = async (cuerpo) => leer(await fetch(API, {
+  const apiPost = (cuerpo) => pedir(API, {
     method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(cuerpo)
-  }));
+  });
 
   function recibir(d) {
     state.meses[d.clave] = d;
@@ -181,13 +194,17 @@
       : i.tagName === "SELECT" ? !(i.selectedOptions[0] || {}).defaultSelected && i.value !== (i.dataset.inicial || "") : i.value !== i.defaultValue);
   const descartar = () => !formSucio() || window.confirm("Tiene datos sin guardar. ¿Descartarlos?");
 
+  /** Sin conexión la app no se entera de que empezó otro mes: igual debe dejar registrar con la fecha de hoy. */
+  const sinMesNuevo = (ultimo) => !navigator.onLine && hoyYmd() > ultimo;
+
   function renderRegistro() {
     const a = state.activo, ant = a.mesAnterior, glp = state.vista === "glp";
     const ultimo = a.clave + "-" + pad(a.diasMes);
     const inp = $("regDate");
     inp.min = (ant ? ant.clave : a.clave) + "-01";
-    inp.max = ultimo;
-    if (!state.fecha) state.fecha = hoyYmd() > ultimo ? ultimo : hoyYmd() < inp.min ? inp.min : hoyYmd();
+    const max = [ultimo, sinMesNuevo(ultimo) ? hoyYmd() : "", state.editar ? state.editar.fecha : ""].sort().pop();
+    inp.max = max;
+    if (!state.fecha) state.fecha = hoyYmd() > max ? max : hoyYmd() < inp.min ? inp.min : hoyYmd();
     if (inp.value !== state.fecha) inp.value = state.fecha;
     $("registroTitle").textContent = (glp ? "Inspección de vehículo GLP" : "Sondeo de autotanque") + (state.editar ? " · corrigiendo " + state.editar.placa : "");
     $("registroSub").textContent = glp ? "Revise el vehículo y marque SI o NO en cada requisito." : "Al escribir una placa conocida se llenan el propietario y el conductor.";
@@ -225,7 +242,7 @@
           ${Object.entries(opciones).map(([k, t]) => `<option value="${esc(k)}"${k === r.producto ? " selected" : ""}>${esc(k)} · ${esc(t)}</option>`).join("")}</select></label>
         ${campo("guia", "Guía de remisión", r.guia, 'type="text" inputmode="numeric" maxlength="40" placeholder="Ej.: 010-045-0058353"')}
         ${campo("api", "API de la guía", r.api, NUM)}`}
-        ${campo("inspector", "Inspector", r.inspector)}
+        ${campo("inspector", "Inspector", r.inspector, 'type="text" maxlength="80" autocapitalize="characters" class="mayus" required')}
       </div></fieldset>
       ${glp ? "" : `
       <fieldset class="group"><legend>Sellos y volumen por compartimiento</legend>
@@ -236,7 +253,7 @@
       </fieldset>
       <fieldset class="group"><legend>Medición</legend><div class="group-grid">
         ${campo("temperatura", "Temperatura °F", r.temperatura, NUM)}
-        <div class="field"><label class="field"><span>Factor volumétrico</span><input name="factor" ${NUM} placeholder="Ej.: 0.98835" value="${esc(r.factor)}"></label><small id="sugerido"></small></div>
+        <div class="field"><label class="field"><span>Factor volumétrico (automático)</span><input name="factor" type="text" readonly tabindex="-1" placeholder="Con API y temperatura" value="${esc(r.factor)}"></label><small id="avisoFactor"></small></div>
       </div><div id="calculo" class="kv-grid" style="margin-top:12px"></div></fieldset>`}
       <fieldset class="group"><legend>Inspección técnica visual</legend>
         <button id="todoSi" class="button button-light button-small" type="button">Marcar todo SI</button>
@@ -277,13 +294,21 @@
     const total = suma(Array.from($("comps").querySelectorAll("[data-vol]")).map((i) => Number(i.value) || 0));
     const factor = numero(val("factor")), prod = val("producto");
     const v60 = total && factor ? total * factor : "";
-    $("calculo").innerHTML = kv("Volumen total por varilla", total ? nf.format(total) + " gal" : "—") +
-      kv("Volumen a 60 °F La Toma", v60 === "" ? "—" : nf.format(v60) + " gal") +
-      kv("Papeleta a 60 °F", prod ? nf.format(papeleta(prod)) + " gal" : "—") +
-      kv("Diferencia", v60 === "" || !prod ? "—" : nf.format(v60 - papeleta(prod)) + " gal", v60 !== "" && prod && v60 < papeleta(prod) ? "bad" : "");
+    const faltan = [!total && "volumen", !factor && "factor"].filter(Boolean);
+    const falta = (l) => "Falta " + l.join(" y ");
+    $("calculo").innerHTML = kv("Volumen total por varilla", total ? nf.format(total) + " gal" : "Falta volumen") +
+      kv("Volumen a 60 °F La Toma", v60 === "" ? falta(faltan) : nf.format(v60) + " gal") +
+      kv("Papeleta a 60 °F", prod ? nf.format(papeleta(prod)) + " gal" : "Falta producto") +
+      kv("Diferencia", v60 === "" || !prod ? falta(faltan.concat(prod ? [] : "producto")) : nf.format(v60 - papeleta(prod)) + " gal", v60 !== "" && prod && v60 < papeleta(prod) ? "bad" : "");
     const s = factorSugerido(numero(val("api")), numero(val("temperatura")));
-    $("sugerido").innerHTML = s === "" || s === factor ? ""
-      : `Según API y temperatura: <strong>${nf5.format(s)}</strong> <button id="usarFactor" class="button button-light button-small" type="button" data-f="${s}">Usar</button>`;
+    // Solo pasa al corregir: el factor guardado no sale de la API y la temperatura guardadas.
+    $("avisoFactor").textContent = s === "" || factor === "" || Math.abs(s - factor) < 0.00002 ? ""
+      : `Guardado: ${nf5.format(factor)}. Con esta API y temperatura sería ${nf5.format(s)}: revise esos datos.`;
+  }
+
+  /** El factor no se escribe: sale de la API y la temperatura. Al corregir, el guardado se conserva hasta que cambie una de ellas. */
+  function ponerFactor() {
+    $("regForm").elements.factor.value = factorSugerido(numero(val("api")), numero(val("temperatura")));
   }
 
   function autollenar() {
@@ -322,7 +347,7 @@
   function leerForm() {
     const glp = state.vista === "glp", form = $("regForm");
     const falta = (texto, inp) => { aviso(texto, true); if (inp) inp.focus(); return null; };
-    const d = { placa: placaLimpia(val("placa")), propietario: val("propietario"), inspector: val("inspector"), revision: {} };
+    const d = { placa: placaLimpia(val("placa")), propietario: val("propietario"), inspector: val("inspector").replace(/\s+/g, " ").toLocaleUpperCase("es"), revision: {} };
     if (!/^[A-Z0-9]{3,8}$/.test(d.placa)) return falta("Revise la placa.", form.elements.placa);
     const malo = Array.from(form.querySelectorAll("input[type=number]")).find((i) => i.validity.badInput || i.validity.rangeUnderflow || Number(i.value) < 0);
     if (malo) return falta("Hay un número no válido.", malo);
@@ -330,12 +355,16 @@
       Object.assign(d, { conductor: val("conductor"), producto: val("producto"), guia: val("guia"), api: numero(val("api")),
         selloValvula: numero(val("selloValvula")), temperatura: numero(val("temperatura")), factor: numero(val("factor")) });
       if (!d.producto) return falta("Elija el producto.", form.elements.producto);
+      if (!(d.api > 0 && d.api < 100)) return falta("Escriba la API de la guía (entre 0 y 100): con ella se calcula el factor.", form.elements.api);
+    }
+    if (!d.inspector) return falta("Escriba el nombre del inspector.", form.elements.inspector);
+    if (!glp) {
       const filas = Array.from($("comps").children).map((c) => ({ v: c.querySelector("[data-vol]"), s: c.querySelector("[data-sello]") }));
       const vacio = filas.findIndex((x) => !(Number(x.v.value) > 0));
       if (vacio >= 0) return falta("Falta el volumen del compartimiento " + (vacio + 1) + ". Si no lo tiene, quítelo.", filas[vacio].v);
       d.compartimientos = filas.map((x) => ({ volumen: Number(x.v.value), sello: numero(x.s.value) }));
       if (d.temperatura === "") return falta("Escriba la temperatura.", form.elements.temperatura);
-      if (!(d.factor >= 0.9 && d.factor <= 1.1)) return falta("Revise el factor volumétrico (debe estar cerca de 1, por ejemplo 0.98835).", form.elements.factor);
+      if (!(d.factor >= 0.9 && d.factor <= 1.1)) return falta("El factor volumétrico no es válido: revise la API y la temperatura.", form.elements.temperatura);
     }
     for (const q of state.activo.requisitos[state.vista]) {
       d.revision[q.id] = form.elements["q_" + q.id].value;
@@ -353,8 +382,10 @@
 
   async function enviar(cuerpo, boton, ok) {
     if (state.ocupado) return false;
-    if (!navigator.onLine) { aviso("Sin conexión: no se puede guardar ahora.", true); return false; }
+    if (state.enviandoCola) { aviso("Se están enviando los registros pendientes. Espere un momento.", true); return false; }
+    if (!navigator.onLine) { aviso("Esto necesita internet: vuelva a intentarlo cuando tenga conexión.", true); return false; }
     state.ocupado = true;
+    state.fallo = "";
     const texto = boton.textContent;
     boton.disabled = true;
     boton.textContent = "Guardando…";
@@ -363,6 +394,7 @@
       aviso(ok);
       return true;
     } catch (err) {
+      state.fallo = err.servidor ? "servidor" : "red";
       aviso(err.message, true);
       return false;
     } finally {
@@ -372,18 +404,150 @@
     }
   }
 
+  /* ---------------- registros sin conexión ---------------- */
+
+  // Cada registro nuevo que no se pudo enviar espera aquí, en el dispositivo, hasta que la hoja lo confirme.
+  const cola = {
+    lista: () => store.get("pendientes") || [],
+    // A diferencia de store.set, avisa si el dispositivo no pudo guardar.
+    escribir(l) { localStorage.setItem(PREFIJO + "pendientes", JSON.stringify(l)); pintarPendientes(); },
+    poner(p) { const l = cola.lista(), i = l.findIndex((x) => x.id === p.id); if (i < 0) l.push(p); else l[i] = p; cola.escribir(l); },
+    cambiar(id, c) { cola.escribir(cola.lista().map((x) => (x.id === id ? Object.assign(x, c) : x))); },
+    quitar(id) { cola.escribir(cola.lista().filter((x) => x.id !== id)); }
+  };
+
+  function encolar(p) {
+    try { cola.poner(p); }
+    catch (err) { aviso("Este dispositivo no pudo guardar el registro. No cierre la página: guárdelo cuando tenga internet.", true); return false; }
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    return true;
+  }
+
+  function pintarPendientes() {
+    const l = cola.lista(), n = l.length;
+    $("pendientes").classList.toggle("hidden", !n);
+    $("pendientes").innerHTML = !n ? "" : `<div class="pend-head"><div><strong>${n} registro${n === 1 ? "" : "s"} sin enviar</strong>
+        <small>${n === 1 ? "Está guardado" : "Están guardados"} solo en este dispositivo. ${state.enviandoCola ? "Enviando…" : "Se envía" + (n === 1 ? "" : "n") + " solo" + (n === 1 ? "" : "s") + " al volver el internet, con la app abierta."}</small></div>
+        <button class="button button-light button-small" type="button" data-pend-enviar${state.enviandoCola ? " disabled" : ""}>Enviar ahora</button></div>` +
+      l.map((p) => `<div class="dispatch-card pending"><div class="dispatch-title">${esc(p.datos.placa)} · ${p.tipo === "glp" ? "GLP" : "Autotanque"}</div>
+        <div class="dispatch-sub">${esc([p.fecha, p.datos.propietario, p.datos.conductor, p.datos.producto].filter(Boolean).join(" · "))}</div>
+        ${p.error ? `<div class="dispatch-sub bad-text">No se aceptó: ${esc(p.error)}</div>` : ""}
+        <div class="acciones"><button class="button button-light button-small" type="button" data-pend-editar="${esc(p.id)}">Editar</button>
+        <button class="button button-danger button-small" type="button" data-pend-borrar="${esc(p.id)}">Borrar</button></div></div>`).join("");
+  }
+
+  /** ¿Este pendiente ya está en la hoja? Se usa cuando un envío se cortó sin respuesta. */
+  function yaEsta(p, d) {
+    const x = p.datos, vols = (r) => (r.compartimientos || []).map((c) => Number(c.volumen)).join();
+    return listaDe(d, p.tipo).some((r) => r.fecha === p.fecha && r.placa === x.placa &&
+      Object.keys(x.revision).every((k) => r.revision[k] === x.revision[k]) &&
+      (p.tipo === "glp" || (Number(r.temperatura) === x.temperatura && Number(r.api) === x.api && vols(r) === vols(x))));
+  }
+
+  /** Envía los pendientes de uno en uno. «todos» incluye los que la hoja ya rechazó; «manual» es el botón. */
+  async function enviarPendientes(todos, manual) {
+    if (!configurada() || !cola.lista().length || state.enviandoCola) return;
+    if (!navigator.onLine) { if (manual) aviso("Todavía no hay conexión.", true); return; }
+    // Al corregir, un envío movería los registros de lugar en la hoja: se espera a que termine.
+    if (state.ocupado || state.editar) { if (manual) aviso("Termine o cancele primero lo que está corrigiendo.", true); return; }
+    state.enviandoCola = true;
+    pintarPendientes();
+    try {
+      // El candado evita que dos pestañas envíen lo mismo a la vez.
+      if (navigator.locks) await navigator.locks.request("autotanques-pendientes", { ifAvailable: true }, (c) => (c ? vaciarCola(todos, manual) : null));
+      else await vaciarCola(todos, manual);
+    } catch (err) {
+      aviso("No se pudieron enviar los pendientes: " + err.message, true);
+    } finally {
+      state.enviandoCola = false;
+      pintarPendientes();
+      render();
+    }
+  }
+
+  async function vaciarCola(todos, manual) {
+    const vistos = new Set(), escrita = $("regKey").value.trim();
+    let bien = 0, error = "", p;
+    while ((p = cola.lista().find((x) => !vistos.has(x.id) && (todos || !x.error)))) {
+      vistos.add(p.id);
+      if (p.duda) {
+        // El envío anterior quizá aún se está procesando: se le da un minuto antes de comprobar.
+        if (Date.now() - p.intento < 60000) { error = error || "En un minuto se comprueba si el último envío llegó."; continue; }
+        try {
+          const mes = p.fecha.slice(0, 7);
+          let d = await apiGet();
+          recibir(d);
+          if (d.clave !== mes && (d.meses || []).some((m) => m.clave === mes)) { d = await apiGet(mes); recibir(d); }
+          if (yaEsta(p, d)) { cola.quitar(p.id); bien++; continue; }
+        } catch (err) { error = err.message; break; }
+      }
+      // Se anota antes de enviar: si la app se cierra a la mitad, la próxima vez se comprueba primero.
+      cola.cambiar(p.id, { duda: true, intento: Date.now(), error: "" });
+      try {
+        const d = await apiPost({ accion: p.tipo === "glp" ? "guardarGlp" : "guardarSondeo", clave: (manual && escrita) || p.clave, fecha: p.fecha, datos: p.datos });
+        cola.quitar(p.id);
+        bien++;
+        recibir(d);
+      } catch (err) {
+        error = err.message;
+        if (!err.servidor) break;
+        cola.cambiar(p.id, { duda: false, error: err.message });
+      }
+    }
+    if (error && (manual || (todos && !bien))) aviso(error, true);
+    else if (bien) aviso(bien + (bien === 1 ? " registro pendiente enviado" : " registros pendientes enviados") + " al Google Sheet.");
+  }
+
+  function accionPendiente(e) {
+    const b = e.target.dataset;
+    if ("pendEnviar" in b) { enviarPendientes(true, true); return; }
+    const p = cola.lista().find((x) => x.id === (b.pendEditar || b.pendBorrar));
+    if (!p) return;
+    if (state.ocupado || state.enviandoCola) { aviso("Espere a que termine el envío.", true); return; }
+    if (b.pendBorrar) {
+      if (!window.confirm("¿Borrar el registro sin enviar de " + p.datos.placa + "?" + (p.duda ? "\n\nPuede que ya haya llegado a la hoja: revíselo después." : ""))) return;
+      cola.quitar(p.id);
+      if (state.editar && state.editar.pendiente === p.id) limpiarForm();
+      return;
+    }
+    if (p.duda) { aviso("Puede que este registro ya haya llegado a la hoja. Se comprobará al volver el internet; después podrá corregirlo.", true); return; }
+    if (!descartar()) return;
+    irA(p.tipo);
+    if (state.vista !== p.tipo) return;
+    state.fecha = p.fecha;
+    state.editar = Object.assign({}, p.datos, { fecha: p.fecha, pendiente: p.id });
+    $("regForm").innerHTML = "";
+    renderRegistro();
+  }
+
   async function guardar(boton) {
+    if (state.ocupado) return;
     const d = leerForm();
     if (!d) return;
-    const e = state.editar, tipo = state.vista;
-    if (!e && listaDe(regDatos(), tipo).some((r) => r.fecha === state.fecha && r.placa === d.placa) &&
-      !window.confirm(d.placa + " ya tiene un registro en esta fecha. ¿Guardar otro?")) return;
+    const e = state.editar, tipo = state.vista, pendiente = e && e.pendiente;
+    if (pendiente && !cola.lista().some((p) => p.id === pendiente)) { aviso("Ese registro ya se envió. Cancele y corríjalo desde «Corregir lo guardado».", true); return; }
+    const repetido = listaDe(regDatos(), tipo).some((r) => r.fecha === state.fecha && r.placa === d.placa) ||
+      cola.lista().some((p) => p.tipo === tipo && p.fecha === state.fecha && p.datos.placa === d.placa);
+    if (!e && repetido && !window.confirm(d.placa + " ya tiene un registro en esta fecha. ¿Guardar otro?")) return;
     const clave = claveRegistro();
     if (!clave) return;
+    const espera = { id: pendiente || Date.now().toString(36) + Math.random().toString(36).slice(2, 8), tipo, clave, fecha: state.fecha, datos: d, duda: false, intento: 0, error: "" };
+    if (pendiente || (!e && (!navigator.onLine || state.enviandoCola))) {
+      if (!encolar(espera)) return;
+      irA("home");
+      aviso(d.placa + " guardado en este dispositivo. Se enviará al volver el internet.");
+      enviarPendientes();
+      return;
+    }
     const cuerpo = { accion: tipo === "glp" ? "guardarGlp" : "guardarSondeo", clave, fecha: state.fecha, datos: d };
     if (e) Object.assign(cuerpo, { indice: e.indice, placaAnterior: e.placa });
     // Al guardar bien se limpia todo y se vuelve al menú; si falla, lo escrito se conserva.
-    if (await enviar(cuerpo, boton, d.placa + " guardado en el Google Sheet.")) irA("home");
+    if (await enviar(cuerpo, boton, d.placa + " guardado en el Google Sheet.")) { irA("home"); return; }
+    // Se cortó la conexión a la mitad: no se pierde, y antes de reenviarlo se comprueba si llegó.
+    if (!e && state.fallo === "red" && encolar(Object.assign(espera, { duda: true, intento: Date.now() }))) {
+      irA("home");
+      aviso("La conexión falló. " + d.placa + " quedó en este dispositivo y se enviará solo.");
+    }
   }
 
   function limpiarForm() {
@@ -417,6 +581,7 @@
 
   async function cerrarMes() {
     const a = state.activo;
+    if (cola.lista().length) { aviso("Hay registros sin enviar en este dispositivo. Envíelos antes de cerrar el mes.", true); return; }
     if (!window.confirm("¿Cerrar " + a.titulo + "?\n\nSe guardará una copia en el Histórico y las hojas quedarán limpias para el mes siguiente. Esto no se puede deshacer desde la app.")) return;
     const clave = claveRegistro();
     if (!clave) return;
@@ -511,12 +676,16 @@
   function eventos() {
     document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => irA(b.dataset.view)));
     document.querySelectorAll(".back-home").forEach((b) => b.addEventListener("click", () => { if (!state.ocupado && descartar()) irA("home"); }));
-    $("refreshButton").addEventListener("click", sincronizar);
+    $("refreshButton").addEventListener("click", async () => { await sincronizar(); enviarPendientes(true); });
+    $("pendientes").addEventListener("click", accionPendiente);
+    window.addEventListener("storage", (e) => { if (e.key === PREFIJO + "pendientes") pintarPendientes(); });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) enviarPendientes(); });
+    setInterval(() => enviarPendientes(), 60000);
     $("monthSelect").addEventListener("change", async (e) => {
       const clave = e.target.value;
       if (await cargarMes(clave)) { state.mesSel = clave; pintarMeses(); render(); } else e.target.value = state.mesSel;
     });
-    window.addEventListener("online", () => { pintarEstado(); if (configurada()) sincronizar(); });
+    window.addEventListener("online", async () => { pintarEstado(); if (configurada()) { await sincronizar(); enviarPendientes(true); } });
     window.addEventListener("offline", pintarEstado);
     window.addEventListener("beforeunload", (e) => { if (formSucio()) { e.preventDefault(); e.returnValue = ""; } });
 
@@ -524,9 +693,11 @@
       const f = e.target.value, a = state.activo;
       if (!f) return;
       const clave = f.slice(0, 7);
-      const permitido = state.editar ? clave === state.editar.fecha.slice(0, 7) : clave === a.clave || (a.mesAnterior && clave === a.mesAnterior.clave);
+      const permitido = state.editar ? clave === state.editar.fecha.slice(0, 7) : clave === a.clave || (a.mesAnterior && clave === a.mesAnterior.clave) ||
+        (sinMesNuevo(a.clave + "-" + pad(a.diasMes)) && clave > a.clave && f <= hoyYmd());
       if (!permitido) { aviso("Esa fecha no se puede registrar aquí.", true); e.target.value = state.fecha; return; }
-      if (!(await cargarMes(clave))) { e.target.value = state.fecha; return; }
+      // Sin conexión se puede registrar aunque ese mes no esté descargado.
+      if ((navigator.onLine || store.get("mes:" + clave)) && !(await cargarMes(clave))) { e.target.value = state.fecha; return; }
       state.fecha = f;
       renderRegistro();
     });
@@ -537,12 +708,19 @@
       if (e.target.name === "placa") autollenar();
       if (e.target.name === "guia") formatoGuia(e.target, /^delete/.test(e.inputType || ""));
       if (e.target.name === "selloValvula") numerarSellos();
+      if (e.target.name === "api" || e.target.name === "temperatura") ponerFactor();
       calcular();
     });
+    // Las flechas del teclado y la rueda o el panel táctil no deben cambiar un número ya escrito.
+    form.addEventListener("keydown", (e) => {
+      if (e.target.type === "number" && (e.key === "ArrowUp" || e.key === "ArrowDown")) e.preventDefault();
+    });
+    form.addEventListener("wheel", (e) => {
+      if (e.target.type === "number" && e.target === document.activeElement) e.target.blur();
+    }, { passive: true });
     form.addEventListener("click", (e) => {
       const id = e.target.id;
       if (id === "todoSi") form.querySelectorAll('input[value="SI"]').forEach((i) => { i.checked = true; });
-      if (id === "usarFactor") { form.elements.factor.value = e.target.dataset.f; calcular(); }
       if (id === "masComp") {
         const n = $("comps").children.length;
         if (n >= 8) { aviso("Máximo 8 compartimientos.", true); return; }
@@ -563,6 +741,7 @@
       if (e.target.id === "verGuardados") { state.verGuardados = !state.verGuardados; renderGuardados(); return; }
       const ref = e.target.dataset.editar || e.target.dataset.borrar;
       if (ref === undefined || state.ocupado) return;
+      if (state.enviandoCola) { aviso("Se están enviando los registros pendientes. Espere un momento.", true); return; }
       const r = listaDe(regDatos(), state.vista).find((x) => x.indice === Number(ref));
       if (!r) return;
       if (e.target.dataset.borrar) { borrar(r, e.target); return; }
@@ -593,6 +772,7 @@
     if (k) { $("regKey").value = k; $("regRemember").checked = true; }
     $("sinConfigurar").classList.toggle("hidden", configurada());
     pintarEstado();
+    pintarPendientes();
     if (!configurada()) return;
     const cache = store.get("activo");
     if (cache) { recibir(cache); render(); }
@@ -601,6 +781,7 @@
       catch (err) { aviso("No se pudieron cargar los datos: " + err.message, true); }
     }
     pintarEstado();
+    enviarPendientes(true);
   }
 
   if ("serviceWorker" in navigator) {
