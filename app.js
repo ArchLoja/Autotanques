@@ -4,7 +4,7 @@
   const API = String((window.APP_CONFIG || {}).autotanquesApi || "");
   const PREFIJO = "autotanques:";
   const $ = (id) => document.getElementById(id);
-  const PRODUCTOS = { DP: "Diésel Premium", PM: "Premezcla", GE: "GE", DGE: "DGE" };
+  const PRODUCTOS = { DP: "Diésel Premium", PM: "Premezcla" };
   const REGISTROS = ["cldh", "glp"];
   const CONSULTAS = ["resultados", "inspecciones", "buscar"];
 
