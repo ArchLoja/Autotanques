@@ -5,5 +5,5 @@
  */
 window.APP_CONFIG = {
   // Google Sheets: SONDEO AUTOTANQUES (mes en curso)
-  autotanquesApi: "https://script.google.com/macros/s/AKfycbxMY20ISNEOW8baSGp-F4lIOCy604heE7uxHjwzT1vgH4zKOMR8WqK3sCsOMx5jUW5P/exec"
+  autotanquesApi: "https://script.google.com/macros/s/AKfycbx6vbnYhxbf0OO1qu-3r2MsWMk5y96kK15Zk5Xi5l_LhlIXzO9IxQ12Tbz890lZh4sJ/exec"
 };
