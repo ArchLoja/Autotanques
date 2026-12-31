@@ -16,6 +16,8 @@
     fecha: "",
     editar: null,     // registro guardado que se está corrigiendo
     verGuardados: false,
+    mesPrevio: "",    // mes que se consultaba antes de abrir el informe
+    cargandoInforme: false,
     rangos: {},
     ocupado: false,
     fallo: "",        // por qué falló el último envío: "red" o "servidor"
@@ -163,6 +165,8 @@
       aviso(configurada() ? "Todavía se están cargando los datos." : "Falta conectar la app con el Google Sheet (config.js).", true);
       return;
     }
+    // Al salir del informe se vuelve al mes que se estaba consultando.
+    if (state.mesPrevio) { state.mesSel = state.mesPrevio; state.mesPrevio = ""; pintarMeses(); }
     state.vista = vista;
     state.editar = null;
     state.verGuardados = false;
@@ -171,7 +175,7 @@
     $("regForm").innerHTML = "";
     if (vista === "buscar") { $("searchInput").value = ""; $("buscarContent").innerHTML = ""; }
     if (esRegistro()) state.fecha = "";
-    render();
+    if (vista === "informe") abrirInforme(); else render();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -683,12 +687,35 @@
     ];
   }
 
+  /** Un mes cerrado se puede completar unos días más: el informe pide los datos frescos si hay internet. */
+  async function cargarMesInforme(clave) {
+    state.cargandoInforme = true;
+    render();
+    const ok = (navigator.onLine && await cargarMes(clave, true)) || await cargarMes(clave);
+    state.cargandoInforme = false;
+    return ok;
+  }
+
+  /** El informe se hace al mes siguiente: abre en el mes anterior a hoy, salvo que ya se haya elegido otro. */
+  async function abrirInforme() {
+    const [y, m] = hoyYmd().split("-").map(Number), antes = state.mesSel;
+    const anterior = m === 1 ? (y - 1) + "-12" : y + "-" + pad(m - 1);
+    const clave = antes === state.activo.clave && (state.activo.meses || []).some((x) => x.clave === anterior) ? anterior : antes;
+    $("monthSelect").disabled = true;
+    const ok = await cargarMesInforme(clave);
+    $("monthSelect").disabled = false;
+    if (ok && state.vista === "informe" && clave !== antes) { state.mesPrevio = antes; state.mesSel = clave; pintarMeses(); }
+    render();
+  }
+
   function renderInforme() {
-    const d = datos(), cont = $("informeContent");
+    const d = datos(), cont = $("informeContent"), ant = state.activo.mesAnterior;
+    if (state.cargandoInforme) { cont.innerHTML = '<div class="empty-state">Cargando el mes…</div>'; return; }
     if (!d.sondeos.length) { cont.innerHTML = `<div class="empty-state">No hay autotanques registrados en ${esc(d.titulo)}.</div>`; return; }
     const sinEnviar = cola.lista().filter((p) => p.tipo === "cldh" && p.fecha.slice(0, 7) === d.clave).length;
     cont.innerHTML = `
-      ${d.estado === "activo" ? `<div class="notice">${esc(d.titulo)} sigue en curso: el número de autotanques puede cambiar.</div>` : ""}
+      ${d.estado === "activo" ? `<div class="notice">${esc(d.titulo)} todavía no se cierra: el número de autotanques puede cambiar.</div>` : ""}
+      ${ant && ant.clave === d.clave ? `<div class="notice">Todavía se puede completar ${esc(d.titulo)} hasta el ${esc(fechaLarga(ant.hasta))}: el número de autotanques puede cambiar.</div>` : ""}
       ${sinEnviar ? `<div class="notice">Hay ${sinEnviar} autotanque${sinEnviar === 1 ? "" : "s"} de este mes sin enviar: no se cuenta${sinEnviar === 1 ? "" : "n"} en el informe.</div>` : ""}
       <div class="result-card"><div class="result-head informe-head"><div class="result-title">${esc(d.titulo)}</div>
         <button id="copiarInforme" class="button button-primary button-small" type="button">Copiar texto</button></div>
@@ -746,7 +773,13 @@
     setInterval(() => enviarPendientes(), 60000);
     $("monthSelect").addEventListener("change", async (e) => {
       const clave = e.target.value;
-      if (await cargarMes(clave)) { state.mesSel = clave; pintarMeses(); render(); } else e.target.value = state.mesSel;
+      const informe = state.vista === "informe";
+      e.target.disabled = true;
+      const ok = informe ? await cargarMesInforme(clave) : await cargarMes(clave);
+      e.target.disabled = false;
+      if (ok) { state.mesSel = clave; state.mesPrevio = ""; }
+      pintarMeses();
+      render();
     });
     window.addEventListener("online", async () => { pintarEstado(); if (configurada()) { await sincronizar(); enviarPendientes(true); } });
     window.addEventListener("offline", pintarEstado);
