@@ -182,3 +182,7 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 .pend-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; color: var(--amber); font-size: 14px; }
 .pend-head small { display: block; margin-top: 3px; font-size: 12px; line-height: 1.5; }
 .pend-head .button { flex: none; }
+.informe-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.informe-texto { font-size: 14px; line-height: 1.6; }
+.informe-texto p { margin: 0 0 14px; }
+.informe-texto p:last-child { margin-bottom: 0; }

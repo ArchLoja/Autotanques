@@ -65,6 +65,11 @@
           <span class="module-copy"><strong>Buscar vehículo</strong><small>Por placa, propietario, conductor o guía</small></span>
           <span class="module-arrow">›</span>
         </button>
+        <button class="module-card" type="button" data-view="informe">
+          <span class="module-icon">M</span>
+          <span class="module-copy"><strong>Informe mensual</strong><small>Texto para el memorando y hoja del mes en PDF</small></span>
+          <span class="module-arrow">›</span>
+        </button>
       </div>
     </section>
 
@@ -141,6 +146,18 @@
         </div>
       </form>
       <div id="buscarContent" class="results"></div>
+    </section>
+
+    <section id="informeView" class="panel view hidden">
+      <div class="section-topline">
+        <div>
+          <p class="eyebrow eyebrow-blue">INFORME</p>
+          <h2>Informe mensual</h2>
+          <p class="muted">Para otro mes, cámbielo arriba en «Mes».</p>
+        </div>
+        <button class="button button-light back-home" type="button">← Menú</button>
+      </div>
+      <div id="informeContent"></div>
     </section>
 
     <div id="message" class="message hidden" role="status"></div>

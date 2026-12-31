@@ -6,7 +6,7 @@
   const $ = (id) => document.getElementById(id);
   const PRODUCTOS = { DP: "Diésel Premium", PM: "Premezcla" };
   const REGISTROS = ["cldh", "glp"];
-  const CONSULTAS = ["resultados", "inspecciones", "buscar"];
+  const CONSULTAS = ["resultados", "inspecciones", "buscar", "informe"];
 
   const state = {
     activo: null,     // datos del mes en curso
@@ -181,7 +181,7 @@
     if (esRegistro()) renderRegistro();
     if (CONSULTAS.includes(state.vista)) {
       pintarRango();
-      ({ resultados: renderResultados, inspecciones: renderInspecciones, buscar: renderBuscar })[state.vista]();
+      ({ resultados: renderResultados, inspecciones: renderInspecciones, buscar: renderBuscar, informe: renderInforme })[state.vista]();
     }
   }
 
@@ -671,6 +671,69 @@
     }).join("");
   }
 
+  /* ---------------- INFORME MENSUAL ---------------- */
+
+  /** Párrafos del memorando: solo cambian el mes y el número de sondeos. */
+  function parrafosInforme(d) {
+    const [mes, anio] = d.titulo.toLowerCase().split(" "), n = d.sondeos.length;
+    return [
+      "De acuerdo a lo dispuesto en MEMORANDO CIRCULAR Nro. ME-081-ARCH-DCTD-TA-2013, se mantiene los sondeos a los Autotanques de Transferencia de las Rutas; Pascuales-La Toma, Libertad-La Toma y Terminal Cuenca – La Toma, en el Depósito de Productos Limpios operado por EP Petroecuador, en la ciudad de Catamayo.",
+      `Durante el mes de ${mes} de ${anio} se han realizado sondeo a ${n} autotanque${n === 1 ? "" : "s"} de transferencia que transportan, tanto pre-mezcla como Diésel Premium. Este control se efectúa en base a la revisión y verificación de la información de la guía de remisión: número de esta; propietario, conductor, placa del vehículo, sellos de seguridad, temperatura API, para finalmente confrontar el volumen despachado desde los diferentes terminales versus el transportado en el vehículo por las rutas; Pascuales-La Toma, Libertad-La Toma y Terminal Cuenca – La Toma, recibido y varillado en el Depósito de Productos Limpios “La Toma”, operado por EP-Petroecuador.`,
+      "Acorde a los resultados obtenidos en reporte anexo, debo comunicar que el volumen de producto entregado por los auto-tanques se encuentra dentro de rango, observando en algunos casos diferencias positivas o negativas, las que muy posiblemente se deben a los instrumentos y condiciones de medición en el momento de la toma de las mismas."
+    ];
+  }
+
+  function renderInforme() {
+    const d = datos(), cont = $("informeContent");
+    if (!d.sondeos.length) { cont.innerHTML = `<div class="empty-state">No hay autotanques registrados en ${esc(d.titulo)}.</div>`; return; }
+    const sinEnviar = cola.lista().filter((p) => p.tipo === "cldh" && p.fecha.slice(0, 7) === d.clave).length;
+    cont.innerHTML = `
+      ${d.estado === "activo" ? `<div class="notice">${esc(d.titulo)} sigue en curso: el número de autotanques puede cambiar.</div>` : ""}
+      ${sinEnviar ? `<div class="notice">Hay ${sinEnviar} autotanque${sinEnviar === 1 ? "" : "s"} de este mes sin enviar: no se cuenta${sinEnviar === 1 ? "" : "n"} en el informe.</div>` : ""}
+      <div class="result-card"><div class="result-head informe-head"><div class="result-title">${esc(d.titulo)}</div>
+        <button id="copiarInforme" class="button button-primary button-small" type="button">Copiar texto</button></div>
+        <div id="informeTexto" class="result-body informe-texto">${parrafosInforme(d).map((p) => `<p>${esc(p)}</p>`).join("")}</div></div>
+      <div class="form-actions"><button id="descargarPdf" class="button button-light" type="button">Descargar hoja del mes (PDF)</button></div>`;
+  }
+
+  async function copiarInforme() {
+    try {
+      await navigator.clipboard.writeText(parrafosInforme(datos()).join("\n\n"));
+      aviso("Texto copiado.");
+    } catch (err) {
+      // Sin permiso para el portapapeles: se deja el texto seleccionado.
+      window.getSelection().selectAllChildren($("informeTexto"));
+      aviso("No se pudo copiar solo. El texto quedó seleccionado: cópielo con Ctrl+C.", true);
+    }
+  }
+
+  async function descargarPdf(boton) {
+    if (!navigator.onLine) { aviso("El PDF necesita internet: vuelva a intentarlo cuando tenga conexión.", true); return; }
+    const texto = boton.textContent;
+    boton.disabled = true;
+    boton.textContent = "Creando PDF…";
+    try {
+      const url = new URL(API);
+      url.searchParams.set("accion", "pdf");
+      url.searchParams.set("mes", datos().clave);
+      url.searchParams.set("t", Date.now());
+      const r = await pedir(url.toString(), { cache: "no-store" });
+      const enlace = document.createElement("a");
+      enlace.href = URL.createObjectURL(new Blob([Uint8Array.from(atob(r.pdf), (c) => c.charCodeAt(0))], { type: "application/pdf" }));
+      enlace.download = r.nombre;
+      document.body.appendChild(enlace);
+      enlace.click();
+      enlace.remove();
+      setTimeout(() => URL.revokeObjectURL(enlace.href), 60000);
+      aviso("PDF descargado.");
+    } catch (err) {
+      aviso(err.message === "Acción no reconocida." ? "Falta actualizar el código de Apps Script para crear el PDF." : "No se pudo crear el PDF: " + err.message, true);
+    } finally {
+      boton.disabled = false;
+      boton.textContent = texto;
+    }
+  }
+
   /* ---------------- eventos ---------------- */
 
   function eventos() {
@@ -759,6 +822,10 @@
         <button class="button button-light" type="button">Todo el mes</button>`;
       caja.addEventListener("change", (e) => cambiarRango(e.target.dataset.extremo, e.target.value));
       caja.querySelector("button").addEventListener("click", () => { delete state.rangos[state.vista]; render(); });
+    });
+    $("informeContent").addEventListener("click", (e) => {
+      if (e.target.id === "copiarInforme") copiarInforme();
+      if (e.target.id === "descargarPdf") descargarPdf(e.target);
     });
     $("inspTipo").addEventListener("change", renderInspecciones);
     $("inspNo").addEventListener("change", renderInspecciones);
